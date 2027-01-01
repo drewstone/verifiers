@@ -1,0 +1,24 @@
+# Run a bash agent in a Tangle sandbox.
+# Requires TANGLE_API_KEY. The sandbox is remote, so point interception at a
+# tunnel URL the sandbox can reach.
+
+[env]
+id = "bash-interception"
+
+[env.agent]
+harness = "bash"
+model = "openai/gpt-4.1-mini"
+
+[env.agent.runtime]
+type = "custom"
+import_path = "verifiers.v1.runtimes.backends.tangle.TangleBackend"
+image = "python:3.11-slim"
+runtime = "docker"
+cpu = 1
+memory = 2
+disk = 5
+
+[env.interception.tunnel]
+type = "custom"
+url = "https://your-tunnel.example"
+port = 8000
