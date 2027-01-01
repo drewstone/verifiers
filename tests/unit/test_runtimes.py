@@ -103,6 +103,8 @@ def skip_unavailable(config: RuntimeConfig) -> None:
         pytest.skip("needs a reachable Docker daemon")
     if config.type == "prime" and not os.environ.get("PRIME_API_KEY"):
         pytest.skip("needs PRIME_API_KEY")
+    if config.type == "tangle" and not os.environ.get("TANGLE_API_KEY"):
+        pytest.skip("needs TANGLE_API_KEY")
 
 
 @contextlib.asynccontextmanager

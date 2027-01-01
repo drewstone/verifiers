@@ -11,6 +11,7 @@ from verifiers.v1.configs.runtime import (
     PrimeConfig,
     RuntimeConfig,
     SubprocessConfig,
+    TangleConfig,
 )
 from verifiers.v1.runtimes.backends.custom import CustomRuntimeInfo, import_backend
 from verifiers.v1.runtimes.backends.docker import DockerBackend, DockerRuntimeInfo
@@ -23,6 +24,7 @@ from verifiers.v1.runtimes.backends.subprocess import (
     SubprocessBackend,
     SubprocessRuntimeInfo,
 )
+from verifiers.v1.runtimes.backends.tangle import TangleBackend, TangleRuntimeInfo
 from verifiers.v1.runtimes.base import (
     BaseRuntimeInfo,
     Program,
@@ -35,7 +37,11 @@ from verifiers.v1.runtimes.base import (
 from verifiers.v1.runtimes.runtime import Runtime
 
 RuntimeInfo = Annotated[
-    SubprocessRuntimeInfo | DockerRuntimeInfo | PrimeRuntimeInfo | CustomRuntimeInfo,
+    SubprocessRuntimeInfo
+    | DockerRuntimeInfo
+    | PrimeRuntimeInfo
+    | TangleRuntimeInfo
+    | CustomRuntimeInfo,
     Field(discriminator="type"),
 ]
 
@@ -48,6 +54,7 @@ def backend_cls(config: RuntimeConfig) -> type[RuntimeBackend]:
         "subprocess": SubprocessBackend,
         "docker": DockerBackend,
         "prime": PrimeBackend,
+        "tangle": TangleBackend,
     }[config.type]
 
 
@@ -115,6 +122,9 @@ __all__ = [
     "SubprocessBackend",
     "SubprocessConfig",
     "SubprocessRuntimeInfo",
+    "TangleBackend",
+    "TangleConfig",
+    "TangleRuntimeInfo",
     "backend_cls",
     "make_backend",
     "provision_backend",

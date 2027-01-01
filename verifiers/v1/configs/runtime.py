@@ -253,6 +253,35 @@ class PrimeConfig(NetworkPolicyConfig):
         return self
 
 
+class TangleConfig(NetworkPolicyConfig):
+    type: Literal["tangle"] = "tangle"
+    image: str = "python:3.11-slim"
+    """Container image reference passed as the sandbox `environment`. Firecracker
+    accepts only images pinned by `repository@sha256` that the cell already carries."""
+    workdir: str | None = None
+    """Working directory override; None uses the task's workdir, or /app."""
+    runtime: Literal["docker", "firecracker"] | None = None
+    """Tangle isolation: `docker` or `firecracker`. None leaves platform placement."""
+    cpu: float = 1.0
+    """CPU cores. Tangle `cpu_cores` is an integer, so this must be a whole number."""
+    memory: float = 2.0
+    """Memory in GB, sent as `memory_mb`."""
+    disk: float = 5.0
+    """Disk in GB."""
+    gpu: str | None = None
+    """GPU spec, e.g. "nvidia-l4" or "nvidia-l4:2". A bare count is rejected: Tangle
+    requires an accelerator kind."""
+    idle_timeout: float | None = 3600
+    """Seconds of inactivity before the sandbox stops (None disables)."""
+    max_lifetime: float | None = None
+    """Wall-clock seconds before the sandbox stops (None disables)."""
+    max_spend_usd: float | None = None
+    """Optional spend cap for the sandbox."""
+    base_url: str | None = None
+    """Sandbox API URL. None uses `TANGLE_BASE_URL`, `SANDBOX_BASE_URL`, or
+    `https://sandbox.tangle.tools`."""
+
+
 class CustomRuntimeConfig(BaseConfig):
     type: Literal["custom"] = "custom"
     import_path: str
@@ -282,7 +311,11 @@ class CustomRuntimeConfig(BaseConfig):
 # Serialized by the runtime type, so a custom runtime's typed config keeps its fields.
 RuntimeConfig = SerializeAsAny[
     Annotated[
-        SubprocessConfig | DockerConfig | PrimeConfig | CustomRuntimeConfig,
+        SubprocessConfig
+        | DockerConfig
+        | PrimeConfig
+        | TangleConfig
+        | CustomRuntimeConfig,
         Field(discriminator="type"),
     ]
 ]

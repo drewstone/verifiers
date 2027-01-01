@@ -55,6 +55,7 @@ if TYPE_CHECKING:
         PrimeVolume,
         RuntimeConfig,
         SubprocessConfig,
+        TangleConfig,
     )
     from verifiers.v1.configs.sampling import SamplingConfig
     from verifiers.v1.configs.scoring import ScoringConfig, ScoringJudgeConfig
@@ -319,6 +320,7 @@ _NAME_TO_MODULE = {
     "StateT": "verifiers.v1.state",
     "StopFunctionConfig": "verifiers.v1.configs.task",
     "SubprocessConfig": "verifiers.v1.configs.runtime",
+    "TangleConfig": "verifiers.v1.configs.runtime",
     "SystemMessage": "verifiers.v1.types",
     "TRACE_VERSION": "verifiers.v1.trace",
     "Task": "verifiers.v1.task",
@@ -519,6 +521,7 @@ __all__ = [  # noqa: RUF022 - grouped by public API area
     "NetworkPolicyConfig",
     "PrimeConfig",
     "PrimeVolume",
+    "TangleConfig",
     "Env",
     "SingleAgentEnv",
     "EnvConfig",

@@ -9,14 +9,15 @@ Every runtime runs commands, reads and writes files, and starts background servi
 - **`subprocess`** runs commands directly on the evaluator host, with full access to local files, processes, and networking. Use it for fast local debugging with lightweight harnesses such as `bash` or `null`.
 - **`docker`** runs each rollout in a local container. Use it for local testing of tasks that need an image or a container-only harness. CPU, memory, and GPU limits depend on the host; GPU pass-through requires the NVIDIA Container Toolkit.
 - **`prime`** runs each rollout in a remote Prime sandbox, built for high-concurrency evaluation and RL training. It uses your Prime Intellect credentials, and it is the only runtime that enforces hard `disk` limits.
+- **`tangle`** runs each rollout in a remote Tangle sandbox. Install `tangle-sandbox` and set `TANGLE_API_KEY`. See [Tangle](#tangle).
 - **`custom`** loads a runtime from your own package. See [runtime plugins](#runtime-plugins).
 
 Each runtime declares its features through its backend's class attributes, and network policy support through its config. Before it provisions anything, the framework refuses a run that needs a feature the runtime does not declare. The error names the runtime and the missing feature.
 
 | Feature | Declared by | Built-in runtimes |
 | --- | --- | --- |
-| Task image, container-only harnesses, isolated scoring | `SUPPORTS_TASK_IMAGES` | `docker`, `prime` |
-| Task network policy | config inherits `NetworkPolicyConfig` | `docker`, `prime` |
+| Task image, container-only harnesses, isolated scoring | `SUPPORTS_TASK_IMAGES` | `docker`, `prime`, `tangle` |
+| Task network policy | config inherits `NetworkPolicyConfig` | `docker`, `prime`, `tangle` |
 | Task `agent_user` | `SUPPORTS_USER_SWITCHING` | `docker`, `prime` |
 | Compose services | `SUPPORTS_COMPOSE` | `docker`, `prime` (subset below) |
 
@@ -109,6 +110,70 @@ async def correct(self, runtime: vf.Runtime) -> float:
 ```
 
 Calling `prepare_uv_script` during `stage_verifier` (or during `setup` for a public checker that runs inside the solver sandbox) installs the script's PEP 723 dependencies before execution-time network restrictions lock down the container. Passing the identical script bytes to `run_uv_script` during scoring then reuses the prepared interpreter offline. Whenever your grader imports or executes code written by the agent, run it inside a container (`NEEDS_CONTAINER = True`) rather than in a Python hook on the evaluator. Have the grader script exit `0` and emit a `0.0` score when the submission is wrong or crashes, and reserve nonzero exit codes (raising in `@vf.reward`) for failures that prevented a valid grade from being computed.
+
+## Tangle
+
+The `tangle` runtime creates one sandbox per rollout through the documented
+[`tangle-sandbox`](https://docs.tangle.tools/sandbox/sdk-python) client. It is
+not a core dependency. Install the SDK in the process that runs the rollouts
+and set a key from [id.tangle.tools/app/keys](https://id.tangle.tools/app/keys):
+
+```bash
+pip install tangle-sandbox
+export TANGLE_API_KEY=sk-tan-...
+```
+
+```toml
+[env.agent.runtime]
+type = "tangle"
+image = "python:3.11-slim"
+runtime = "docker"
+cpu = 1
+memory = 2
+disk = 5
+```
+
+`image` is sent as the sandbox `environment`. `runtime` may be `docker` or
+`firecracker`. Firecracker accepts only an image pinned by `repository@sha256`
+that the cell already carries. The backend creates the sandbox with
+`agent=False`, so the box runs commands and files and does not start a coding
+agent.
+
+Commands use `process.spawn_exact`. `run` passes `stdin=""` so the documented
+spawn path writes that text and closes stdin. Files use `fs.upload_data` and
+`fs.download`. Teardown calls `delete(until="deleted")`.
+
+Network policies map onto Tangle egress modes:
+
+- unrestricted: `open`
+- allow list: `strict` with those hosts, plus interception route hosts
+- `allow=[]`: `blocked` with `allow_control_plane=True` when no route host is
+  present, otherwise `strict` with the route hosts
+
+A verifiers `block` list is refused. Tangle has no documented blocklist mode.
+
+### Documented gaps
+
+These items are not implemented because the public Python SDK and docs do not
+describe the needed call:
+
+- TODO: interactive stdin after spawn. `spawn_exact` accepts `stdin` only at
+  start and then closes it. `RuntimeProcess.write` therefore raises.
+- TODO: user switching. Process spawn has no documented user field.
+- TODO: Compose services.
+- TODO: memory snapshots in the verifiers snapshot contract. Tangle snapshots
+  save files. Firecracker `branch` copies files and memory, but that is not
+  wired to `snapshot` / `restore_config` / `attach`.
+- TODO: `fs.download` has no documented `max_bytes` argument, so a bounded read
+  checks the size after the full download.
+- TODO: process logs are documented as text, so binary stdout is decoded as
+  text.
+- TODO: scheme, port, or path network rules are refused. Tangle allow lists
+  are host names.
+
+`tests/unit/runtimes/test_tangle.py` covers the backend with a mocked SDK.
+Live `tests/unit/test_runtimes.py --runtime tangle` needs `TANGLE_API_KEY` and
+still fails `test_exec` until interactive stdin exists.
 
 ## Runtime plugins
 
