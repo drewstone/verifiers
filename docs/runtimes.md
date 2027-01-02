@@ -10,6 +10,7 @@ Every runtime runs commands, reads and writes files, and starts background servi
 - **`docker`** runs each rollout in a local container. Use it for local testing of tasks that need an image or a container-only harness. CPU, memory, and GPU limits depend on the host; GPU pass-through requires the NVIDIA Container Toolkit.
 - **`prime`** runs each rollout in a remote Prime sandbox, built for high-concurrency evaluation and RL training. It uses your Prime Intellect credentials, and it is the only runtime that enforces hard `disk` limits.
 - **`custom`** loads a runtime from your own package. See [runtime plugins](#runtime-plugins).
+- **Tangle** runs each rollout in a remote Tangle sandbox. Load it as a custom runtime; see [Tangle](#tangle).
 
 Each runtime declares its features through its backend's class attributes, and network policy support through its config. Before it provisions anything, the framework refuses a run that needs a feature the runtime does not declare. The error names the runtime and the missing feature.
 
@@ -187,6 +188,76 @@ uv run pytest tests/unit/test_runtimes.py --runtime \
 
 `--runtime` also takes a built-in type, for example `--runtime docker`. The tests
 expect `sh` and Python 3 in the runtime's default image.
+
+## Tangle
+
+Tangle sandboxes are a plugin in this tree, not a built-in runtime type. Set
+`TANGLE_API_KEY` and select the backend by import path:
+
+```toml
+[env.agent.runtime]
+type = "custom"
+import_path = "verifiers.v1.runtimes.backends.tangle.TangleBackend"
+image = "python:3.11-slim"
+runtime = "docker"
+cpu = 1
+memory = 2
+disk = 5
+```
+
+The backend calls the documented Sandbox API at `https://sandbox.tangle.tools`
+with that key. Create uses `POST /v1/sandboxes` with `agent: false`, the task
+image as `environment`, and `resources.cpuCores` / `memoryMB` / `diskGB`.
+Commands use `POST /v1/sandboxes/{id}/runtime/process/spawn`. Files use
+`POST .../runtime/fs/upload` and `GET .../runtime/fs/download/{path}`. Teardown
+uses `DELETE /v1/sandboxes/{id}`. Network policy uses
+`PATCH /v1/sandboxes/{id}/egress`.
+
+The default isolation is `docker`. Firecracker refuses an image that is not
+pinned by `repository@sha256` before create. The default working directory is
+`/home/agent`. The file API accepts paths under `/home/agent` only. Reads and
+writes outside that directory go through a spawned command. A blocking
+`exec` / `box.exec` call is capped at 600 seconds, so this backend starts
+commands with `POST /process/spawn` and waits on the process log stream.
+A remote Tangle sandbox is not local, so model traffic still needs a tunnel
+the sandbox can reach (`interception.tunnel`).
+
+Declared features: task images, memory and disk limits, stop confirmation, and
+network allowlists. User switching, Compose, and memory snapshots are off.
+
+Mocked unit tests live in `tests/unit/runtimes/test_tangle.py`. To run the
+shared runtime contract against a live account:
+
+```bash
+export TANGLE_API_KEY=sk-tan-...
+uv run pytest tests/unit/test_runtimes.py --runtime \
+    '{"type": "custom", "import_path": "verifiers.v1.runtimes.backends.tangle.TangleBackend"}'
+```
+
+`examples/tangle_runtime.toml` is a minimal eval config.
+
+### Documented gaps
+
+These items are not implemented because the public API and SDK do not document
+them. Each one is marked TODO in the backend.
+
+- Live stdin after spawn. `POST /process/spawn` accepts `stdin` text that is
+  written and then closed. There is no documented route that writes to a
+  running process. Harnesses that speak ACP over process stdin cannot run on
+  this backend until that route exists.
+- Egress denylists. Tangle documents `open`, `strict`, and `blocked` with
+  `allowDomains`. A verifiers `block` list is refused.
+- Allow rules with a scheme or port. Tangle `allowDomains` are host patterns.
+- A bare GPU count. `resources.accelerator` requires `kind`.
+- User switching. Create `privilege` is sandbox-wide. Spawn has no user field.
+- Compose services and Prime-style LAN deployments.
+- Memory snapshots. Tangle snapshots restore files. Firecracker `branch`
+  copies memory, but that is not the verifiers snapshot contract
+  (`snapshot` / `restore_config` / `attach`).
+- The published OpenAPI URL on the API host (`https://sandbox.tangle.tools/sandbox-openapi.json`)
+  returned 404 when this backend was written. The docs host serves
+  `https://docs.tangle.tools/sandbox-openapi.json`. Runtime routes are
+  documented as one OpenAPI path, `/v1/sandboxes/{id}/runtime/{path}`.
 
 ## Deployment and services
 

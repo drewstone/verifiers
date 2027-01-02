@@ -12,6 +12,7 @@ A model in its harness solving a task produces a **rollout**. Each rollout has a
 - The `docker` runtime runs rollouts in Docker containers on your local machine.
 - The `prime` runtime runs rollouts in remote Prime sandboxes. It is meant for production workloads like training or high-concurrency evaluation.
 - A `custom` runtime loads another provider from your own package, without upstreaming it. See [runtime plugins](runtimes.md#runtime-plugins).
+- The Tangle plugin runs rollouts in remote Tangle sandboxes. See [Tangle](runtimes.md#tangle).
 
 The `subprocess` and `docker` runtimes are for quick local testing without billing, and support fewer features. `subprocess` refuses tasks that need an image, a network policy, or Compose services. Docker runs Compose services only for trusted tasks, with unrestricted networking. On Linux, an unrestricted Docker container shares the host network. On other platforms, Docker containers reach host services through `host.docker.internal`. A Docker container with a network policy runs on the bridge network, and its traffic goes through a verifiers proxy that enforces the policy.
 
