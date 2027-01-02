@@ -48,6 +48,7 @@ logger = get_logger(__name__)
 
 DEFAULT_BASE_URL = "https://sandbox.tangle.tools"
 DEFAULT_WORKDIR = "/home/agent"
+WORKSPACE_ROOT = "/home/agent"
 _CREATE_WAIT_SECONDS = 600
 _POLL_SECONDS = 2.0
 _MULTIPART_LIMIT = 5 * 1024 * 1024
@@ -452,6 +453,7 @@ class TangleBackend(RuntimeBackend):
     SUPPORTS_DISK_LIMIT: ClassVar[bool] = True
     SUPPORTS_COMPOSE: ClassVar[bool] = False
     SUPPORTS_MEMORY_SNAPSHOTS: ClassVar[bool] = False
+    scripts_dir: ClassVar[str] = "/home/agent/.vf-scripts"
 
     def __init__(
         self,
@@ -488,6 +490,11 @@ class TangleBackend(RuntimeBackend):
             return path
         workdir = self.config.workdir or DEFAULT_WORKDIR
         return str(PurePosixPath(workdir) / path)
+
+    def _workspace_path(self, path: str) -> bool:
+        target = PurePosixPath(path)
+        root = PurePosixPath(WORKSPACE_ROOT)
+        return target == root or root in target.parents
 
     def _create_body(self) -> dict[str, Any]:
         gpu_type, gpu_count = parse_gpu(self.config.gpu)
@@ -526,6 +533,16 @@ class TangleBackend(RuntimeBackend):
         return body
 
     async def start(self) -> None:
+        if self.config.runtime == "firecracker" and "@sha256:" not in self.config.image:
+            raise SandboxError(
+                "the tangle firecracker runtime needs an image pinned by "
+                "repository@sha256"
+            )
+        workdir = self.config.workdir or DEFAULT_WORKDIR
+        if not self._workspace_path(workdir):
+            raise SandboxError(
+                f"the tangle runtime workdir must be under {WORKSPACE_ROOT}, got {workdir!r}"
+            )
         if self._client is None:
             self._client = TangleClient(self._api_key(), self.config.base_url)
         key = uuid.uuid4().hex
@@ -581,11 +598,18 @@ class TangleBackend(RuntimeBackend):
             await asyncio.sleep(_POLL_SECONDS)
 
     async def _mkdir(self, path: str) -> None:
-        await self.client.request(
-            "POST",
-            f"/v1/sandboxes/{self.info.id}/runtime/fs/mkdir/{encoded_path(path)}",
-            params={"recursive": "true"},
-        )
+        if self._workspace_path(path):
+            await self.client.request(
+                "POST",
+                f"/v1/sandboxes/{self.info.id}/runtime/fs/mkdir/{encoded_path(path)}",
+                params={"recursive": "true"},
+            )
+            return
+        result = await self.run(self.bind(), ["mkdir", "-p", path], {})
+        if result.exit_code:
+            raise SandboxError(
+                f"mkdir {path!r}: {result.stderr.strip() or result.stdout.strip()}"
+            )
 
     def _spawn_body(
         self, runtime: Runtime, argv: list[str], env: dict[str, str], *, blocking: bool
@@ -675,6 +699,8 @@ class TangleBackend(RuntimeBackend):
         self, runtime: Runtime, path: str, max_bytes: int | None = None
     ) -> bytes:
         target = self._abs(path)
+        if not self._workspace_path(target):
+            return await self._read_via_command(runtime, target, max_bytes)
         response = await self.client.request(
             "GET",
             f"/v1/sandboxes/{self.info.id}/runtime/fs/download/{encoded_path(target)}",
@@ -686,6 +712,9 @@ class TangleBackend(RuntimeBackend):
 
     async def write(self, runtime: Runtime, path: str, data: bytes) -> None:
         target = self._abs(path)
+        if not self._workspace_path(target):
+            await self._write_via_command(runtime, target, data)
+            return
         parent = str(PurePosixPath(target).parent)
         if parent not in ("", "/"):
             await self._mkdir(parent)
@@ -698,6 +727,62 @@ class TangleBackend(RuntimeBackend):
             )
             return
         await self._upload_session(target, data)
+
+    async def _read_via_command(
+        self, runtime: Runtime, target: str, max_bytes: int | None
+    ) -> bytes:
+        staging = f"{WORKSPACE_ROOT}/.vf-xfer/{uuid.uuid4().hex}"
+        reader = "cat" if max_bytes is None else f"head -c {max_bytes + 1}"
+        result = await self.run(
+            runtime,
+            [
+                "sh",
+                "-c",
+                (
+                    f"mkdir -p {shlex.quote(WORKSPACE_ROOT + '/.vf-xfer')} && "
+                    f"{reader} -- {shlex.quote(target)} > {shlex.quote(staging)}"
+                ),
+            ],
+            {},
+        )
+        if result.exit_code:
+            raise SandboxError(
+                f"read {target!r}: {result.stderr.strip() or result.stdout.strip()}"
+            )
+        try:
+            data = await self.read(runtime, staging, max_bytes=max_bytes)
+        finally:
+            with contextlib.suppress(Exception):
+                await self.run(runtime, ["rm", "-f", staging], {})
+        return data
+
+    async def _write_via_command(
+        self, runtime: Runtime, target: str, data: bytes
+    ) -> None:
+        staging = f"{WORKSPACE_ROOT}/.vf-xfer/{uuid.uuid4().hex}"
+        await self.write(runtime, staging, data)
+        parent = str(PurePosixPath(target).parent)
+        try:
+            result = await self.run(
+                runtime,
+                [
+                    "sh",
+                    "-c",
+                    (
+                        f"mkdir -p {shlex.quote(parent)} && "
+                        f"mv -f {shlex.quote(staging)} {shlex.quote(target)}"
+                    ),
+                ],
+                {},
+            )
+            if result.exit_code:
+                raise SandboxError(
+                    f"write {target!r}: {result.stderr.strip() or result.stdout.strip()}"
+                )
+        except Exception:
+            with contextlib.suppress(Exception):
+                await self.run(runtime, ["rm", "-f", staging], {})
+            raise
 
     async def _upload_session(self, path: str, data: bytes) -> None:
         digest = hashlib.sha256(data).hexdigest()

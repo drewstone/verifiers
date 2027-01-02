@@ -78,6 +78,9 @@ class FakeTangle:
         self, sandbox_id: str, parts: list[str], request: httpx.Request
     ) -> httpx.Response:
         if parts[:2] == ["fs", "mkdir"]:
+            remote = "/" + "/".join(parts[2:])
+            if not remote.startswith("/home/agent"):
+                return httpx.Response(403, json={"code": "FORBIDDEN"})
             return httpx.Response(
                 200, json={"success": True, "data": {"created": True}}
             )
@@ -91,6 +94,8 @@ class FakeTangle:
             start += len(marker)
             end = body.find(b"\r\n", start)
             path = body[start:end].decode()
+            if not path.startswith("/home/agent"):
+                return httpx.Response(403, json={"code": "FORBIDDEN"})
             file_marker = b"\r\n\r\n"
             file_at = body.find(b'name="file"')
             content_at = body.find(file_marker, file_at) + len(file_marker)
@@ -99,6 +104,8 @@ class FakeTangle:
             return httpx.Response(200, json={"success": True, "data": {"path": path}})
         if parts[:2] == ["fs", "download"]:
             remote = "/" + "/".join(parts[2:])
+            if not remote.startswith("/home/agent"):
+                return httpx.Response(403, json={"code": "FORBIDDEN"})
             data = self.files[sandbox_id].get(remote)
             if data is None:
                 # encoded_path keeps a leading slash; download URLs may drop it.
@@ -187,6 +194,30 @@ def _run_fake(body: dict[str, Any], files: dict[str, bytes]) -> tuple[str, str, 
         script = argv[argv.index("-c") + 1]
         if "echo" in script and "diagnostic" in script:
             return "hi\n", "diagnostic\n", 3
+        if "head -c" in script or script.startswith("cat --") or "cat --" in script:
+            # head -c N -- SRC > DST
+            parts = script.replace("&&", " ").split()
+            src = parts[parts.index("--") + 1]
+            dst = parts[-1]
+            data = files.get(src, b"")
+            if "head -c" in script:
+                limit = int(parts[parts.index("-c") + 1])
+                data = data[:limit]
+            files[dst] = data
+            return "", "", 0
+        if "mv -f" in script:
+            parts = script.split()
+            src = parts[parts.index("-f") + 1]
+            dst = parts[-1]
+            files[dst] = files.pop(src, b"")
+            return "", "", 0
+        if script.startswith("mkdir -p") or "mkdir -p" in script:
+            return "", "", 0
+    if argv[:2] == ["mkdir", "-p"]:
+        return "", "", 0
+    if argv[:2] == ["rm", "-f"]:
+        files.pop(argv[2], None)
+        return "", "", 0
     if argv == ["true"] or argv[-1:] == ["true"]:
         return "", "", 0
     return " ".join(argv), "", 0
@@ -320,3 +351,26 @@ def test_bare_gpu_count_is_refused() -> None:
     backend = TangleBackend(TangleConfig(import_path=IMPORT_PATH, gpu="2"))
     with pytest.raises(SandboxError, match="accelerator"):
         backend._create_body()
+
+
+async def test_firecracker_refuses_an_unpinned_image(fake: FakeTangle) -> None:
+    backend = TangleBackend(
+        TangleConfig(
+            import_path=IMPORT_PATH,
+            runtime="firecracker",
+            image="python:3.11-slim",
+        )
+    )
+    with pytest.raises(SandboxError, match="sha256"):
+        await backend.start()
+    assert fake.sandboxes == {}
+
+
+async def test_files_outside_home_agent_use_commands(fake: FakeTangle) -> None:
+    async with provision_runtime(plugin()) as view:
+        await view.write("/tmp/outside.txt", b"scratch\n")
+        assert fake.files[view.info.id]["/tmp/outside.txt"] == b"scratch\n"
+        assert await view.read("/tmp/outside.txt") == b"scratch\n"
+        assert "/tmp/outside.txt" not in {
+            path for path in fake.files[view.info.id] if path.startswith("/home/agent")
+        }

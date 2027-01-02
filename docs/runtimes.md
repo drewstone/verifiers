@@ -213,8 +213,12 @@ Commands use `POST /v1/sandboxes/{id}/runtime/process/spawn`. Files use
 uses `DELETE /v1/sandboxes/{id}`. Network policy uses
 `PATCH /v1/sandboxes/{id}/egress`.
 
-The default isolation is `docker`, because Firecracker accepts only images
-pinned by `repository@sha256`. The default working directory is `/home/agent`.
+The default isolation is `docker`. Firecracker refuses an image that is not
+pinned by `repository@sha256` before create. The default working directory is
+`/home/agent`. The file API accepts paths under `/home/agent` only. Reads and
+writes outside that directory go through a spawned command. A blocking
+`exec` / `box.exec` call is capped at 600 seconds, so this backend starts
+commands with `POST /process/spawn` and waits on the process log stream.
 A remote Tangle sandbox is not local, so model traffic still needs a tunnel
 the sandbox can reach (`interception.tunnel`).
 
